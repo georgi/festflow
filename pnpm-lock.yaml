@@ -6,17 +6,7 @@ settings:
 
 importers:
 
-  .:
-    dependencies:
-      i18next:
-        specifier: ^25.8.0
-        version: 25.8.0(typescript@5.9.3)
-      i18next-browser-languagedetector:
-        specifier: ^8.2.0
-        version: 8.2.0
-      react-i18next:
-        specifier: ^16.5.3
-        version: 16.5.3(i18next@25.8.0(typescript@5.9.3))(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(typescript@5.9.3)
+  .: {}
 
   apps/electron:
     devDependencies:
@@ -32,6 +22,9 @@ importers:
       '@prisma/adapter-better-sqlite3':
         specifier: ^7.2.0
         version: 7.2.0
+      '@prisma/client':
+        specifier: ^7.2.0
+        version: 7.2.0(prisma@7.2.0(@types/react@18.3.27)(better-sqlite3@12.6.2)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(typescript@5.9.3))(typescript@5.9.3)
       better-sqlite3:
         specifier: ^12.6.2
         version: 12.6.2
@@ -48,9 +41,6 @@ importers:
         specifier: ^3.23.8
         version: 3.25.76
     devDependencies:
-      '@prisma/client':
-        specifier: ^7.2.0
-        version: 7.2.0(prisma@7.2.0(@types/react@18.3.27)(better-sqlite3@12.6.2)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(typescript@5.9.3))(typescript@5.9.3)
       '@types/express':
         specifier: ^4.17.21
         version: 4.17.25
