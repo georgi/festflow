@@ -27,6 +27,7 @@
     },
     "files": [
       "main.js",
+      "bootstrap.js",
       "preload.js"
     ],
     "extraResources": [
@@ -35,16 +36,12 @@
         "to": "app/web/dist"
       },
       {
-        "from": "../server/dist",
-        "to": "app/server/dist"
-      },
-      {
-        "from": "../server/package.json",
-        "to": "app/server/package.json"
-      },
-      {
-        "from": "../server/node_modules",
-        "to": "app/server/node_modules"
+        "from": "../server/bundle",
+        "to": "app/server",
+        "filter": [
+          "**/*",
+          "node_modules/.prisma/**/*"
+        ]
       }
     ],
     "asarUnpack": [

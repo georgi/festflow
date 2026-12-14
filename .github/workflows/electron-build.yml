@@ -45,6 +45,14 @@ jobs:
         env:
           DATABASE_URL: "file:./dev.db"
 
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Run tests
+        run: pnpm test
+        env:
+          DATABASE_URL: "file:./dev.db"
+
       - name: Build web app
         run: pnpm -C apps/web build
 
@@ -52,15 +60,7 @@ jobs:
         run: pnpm -C apps/server build
 
       - name: Prepare server for packaging
-        run: |
-          cd apps/server
-          mkdir -p bundle
-          cp -r dist bundle/
-          cp -r prisma bundle/
-          node scripts/prepare-bundle.js
-          cd bundle
-          npm install
-          npx prisma generate
+        run: pnpm prepare-server-bundle
         env:
           DATABASE_URL: "file:./dev.db"
 
