@@ -8,6 +8,7 @@ import { Label } from "@/components/ui/label";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { AlertCircle, ArrowLeft, User } from "lucide-react";
 import { LanguageSwitcher } from "@/components/LanguageSwitcher";
+import { parseApiError } from "@/api/client";
 import type { LoginUser, Role } from "@/api/types";
 
 const MIN_PIN_LENGTH = 3;
@@ -49,7 +50,7 @@ function canAccessRoute(roles: Role[], route: string): boolean {
     case "/waiter":
       return roles.includes("WAITER");
     case "/cashier":
-      return roles.includes("CASHIER");
+      return roles.includes("CASHIER") || roles.includes("ADMIN");
     case "/kitchen":
       return roles.includes("KITCHEN") || roles.includes("ADMIN");
     case "/bar":
@@ -82,7 +83,7 @@ export function LoginPage() {
         const res = await fetch("/api/auth/users", {
           headers: { Accept: "application/json" }
         });
-        if (!res.ok) throw new Error("Failed to load users");
+        if (!res.ok) throw new Error(await parseApiError(res, t("login.loadUsersFailed")));
         const data = (await res.json()) as LoginUser[];
         setUsers(data);
       } catch (e) {
@@ -132,8 +133,7 @@ export function LoginPage() {
       });
 
       if (!res.ok) {
-        const msg = await res.text();
-        throw new Error(msg || "Login failed");
+        throw new Error(await parseApiError(res, t("login.loginFailed")));
       }
 
       const data = (await res.json()) as { user: { roles: Role[] } };

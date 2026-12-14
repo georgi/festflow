@@ -1,27 +1,36 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
+import { useTranslation } from "react-i18next";
 import { apiGet, apiPatch, apiPost } from "../api/client";
 import type { Bootstrap, Me, MenuCategory, MenuItem, Order } from "../api/types";
 import { useRealtime } from "../api/useRealtime";
+import { minutesSinceIso, useNow } from "@/lib/useNow";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle
+} from "@/components/ui/dialog";
 import { PageShell } from "@/components/layout/PageShell";
 import { Section } from "@/components/layout/Section";
 import { AlertCircle, CheckCircle2, Search, Wallet } from "lucide-react";
 
-function minutesSinceIso(ts: string) {
-  const ms = Date.now() - new Date(ts).getTime();
-  return Math.max(0, Math.floor(ms / 60_000));
-}
-
 type CartLine = { menuItemId: string; qty: number; note?: string };
 
+const BOOTSTRAP_ENTITIES = new Set(["table", "station", "menuCategory", "menuItem"]);
+const ORDER_ENTITIES = new Set(["order", "orderLine"]);
+
 export function WaiterPage() {
+  const { t } = useTranslation();
+  const now = useNow();
   const [me, setMe] = useState<Me["user"] | null>(null);
   const [bootstrap, setBootstrap] = useState<Bootstrap | null>(null);
   const [orders, setOrders] = useState<Order[] | null>(null);
@@ -32,8 +41,35 @@ export function WaiterPage() {
   const [orderSuccess, setOrderSuccess] = useState(false);
   const [showSendDialog, setShowSendDialog] = useState(false);
   const [menuSearch, setMenuSearch] = useState("");
+  const successTimerRef = useRef<number | null>(null);
 
-  async function refresh() {
+  useEffect(() => {
+    return () => {
+      if (successTimerRef.current !== null) {
+        window.clearTimeout(successTimerRef.current);
+      }
+    };
+  }, []);
+
+  const refreshBootstrap = useCallback(async () => {
+    try {
+      setError(null);
+      setBootstrap(await apiGet<Bootstrap>("/api/bootstrap"));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }, []);
+
+  const refreshOrders = useCallback(async () => {
+    try {
+      setError(null);
+      setOrders(await apiGet<Order[]>("/api/orders?status=OPEN,DONE&mine=1"));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }, []);
+
+  const refresh = useCallback(async () => {
     try {
       setError(null);
       const [b, o, meRes] = await Promise.all([
@@ -47,17 +83,25 @@ export function WaiterPage() {
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
-  }
+  }, []);
 
   useEffect(() => {
     void refresh();
-  }, []);
+  }, [refresh]);
 
-  const realtimeStatus = useRealtime(() => void refresh());
+  const realtimeStatus = useRealtime((ev) => {
+    if (ORDER_ENTITIES.has(ev.entity)) {
+      void refreshOrders();
+    } else if (BOOTSTRAP_ENTITIES.has(ev.entity)) {
+      void refreshBootstrap();
+    }
+  });
 
   const categories = useMemo(() => {
     if (!bootstrap) return [];
-    return [...bootstrap.categories].filter((c) => c.active).sort((a, b) => a.sortOrder - b.sortOrder);
+    return [...bootstrap.categories]
+      .filter((c) => c.active)
+      .sort((a, b) => a.sortOrder - b.sortOrder);
   }, [bootstrap]);
 
   const itemsByCategory = useMemo(() => {
@@ -67,7 +111,6 @@ export function WaiterPage() {
     for (const item of bootstrap.items) {
       if (!item.active) continue;
       if (item.soldOut) continue;
-      // Apply search filter if there's a search term
       if (searchLower && !item.name.toLowerCase().includes(searchLower)) continue;
       const list = map.get(item.categoryId) ?? [];
       list.push(item);
@@ -84,9 +127,15 @@ export function WaiterPage() {
 
   const myOpenOrders = useMemo(() => {
     if (!orders) return [];
-    return orders
-      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    return [...orders].sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
   }, [orders]);
+
+  const totalCartQty = useMemo(
+    () => cart.reduce((sum, l) => sum + l.qty, 0),
+    [cart]
+  );
 
   // Selected table name for header display
   const selectedTableName = useMemo(() => {
@@ -98,6 +147,10 @@ export function WaiterPage() {
     if (!selectedTableId) return;
     if (cart.length === 0) return;
     if (sending) return; // Prevent double-submits
+    if (successTimerRef.current !== null) {
+      window.clearTimeout(successTimerRef.current);
+      successTimerRef.current = null;
+    }
     setShowSendDialog(false);
     setSending(true);
     setError(null);
@@ -109,9 +162,11 @@ export function WaiterPage() {
       });
       setCart([]);
       setOrderSuccess(true);
-      // Clear success message after 3 seconds
-      setTimeout(() => setOrderSuccess(false), 3000);
-      await refresh();
+      successTimerRef.current = window.setTimeout(() => {
+        setOrderSuccess(false);
+        successTimerRef.current = null;
+      }, 3000);
+      await refreshOrders();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -121,26 +176,32 @@ export function WaiterPage() {
 
   return (
     <PageShell
-      title={selectedTableName ? `Waiter · ${selectedTableName}` : "Waiter"}
-      subtitle="Take orders fast and keep an eye on progress."
+      title={selectedTableName ? `${t("waiter.title")} · ${selectedTableName}` : t("waiter.title")}
+      subtitle={t("waiter.subtitle")}
       actions={
         <>
-          <Link to="/cashier">
-            <Button size="sm" variant="outline" className="gap-1">
-              <Wallet className="h-4 w-4" />
-              Open Cashier
-            </Button>
-          </Link>
+          {me?.roles.includes("CASHIER") ? (
+            <Link to="/cashier">
+              <Button size="sm" variant="outline" className="gap-1">
+                <Wallet className="h-4 w-4" />
+                {t("waiter.openCashier")}
+              </Button>
+            </Link>
+          ) : null}
           <Badge variant="secondary" className="text-[10px] uppercase tracking-wide">
-            {realtimeStatus}
+            {t(`realtime.${realtimeStatus}`)}
           </Badge>
           <Button size="sm" variant="secondary" onClick={() => void refresh()}>
-            Refresh
+            {t("waiter.refresh")}
           </Button>
         </>
       }
     >
-      <Section withDivider={false} title="Tables and orders" subtitle="Select a table and review your active orders.">
+      <Section
+        withDivider={false}
+        title={t("waiter.tablesAndOrders")}
+        subtitle={t("waiter.tablesAndOrdersSubtitle")}
+      >
         <div className="grid gap-6 md:grid-cols-2">
           {error ? (
             <Alert variant="destructive" className="md:col-span-2">
@@ -151,39 +212,41 @@ export function WaiterPage() {
 
           <Card>
             <CardHeader className="flex-row items-center justify-between space-y-0">
-              <CardTitle className="text-xl">Select table</CardTitle>
+              <CardTitle className="text-xl">{t("waiter.selectTable")}</CardTitle>
               <Badge variant="outline" className="text-[10px] uppercase tracking-wide">
-                tap to start
+                {t("waiter.tapToStart")}
               </Badge>
             </CardHeader>
             <CardContent>
               <div className="mt-3 grid grid-cols-2 gap-2">
-                {(bootstrap?.tables ?? []).filter((t) => t.active).map((t) => (
-                  <Button
-                    key={t.id}
-                    variant={selectedTableId === t.id ? "default" : "secondary"}
-                    className="h-auto items-start px-4 py-3 text-left"
-                    type="button"
-                    onClick={() => setSelectedTableId(t.id)}
-                  >
-                    <div className="font-medium">{t.name}</div>
-                    <div className="text-xs text-muted-foreground">
-                      {selectedTableId === t.id ? "Selected" : "Tap to start"}
-                    </div>
-                  </Button>
-                ))}
+                {(bootstrap?.tables ?? [])
+                  .filter((table) => table.active)
+                  .map((table) => (
+                    <Button
+                      key={table.id}
+                      variant={selectedTableId === table.id ? "default" : "secondary"}
+                      className="h-auto items-start px-4 py-3 text-left"
+                      type="button"
+                      onClick={() => setSelectedTableId(table.id)}
+                    >
+                      <div className="font-medium">{table.name}</div>
+                      <div className="text-xs text-muted-foreground">
+                        {selectedTableId === table.id ? t("waiter.selected") : t("waiter.tapToStart")}
+                      </div>
+                    </Button>
+                  ))}
               </div>
             </CardContent>
           </Card>
 
           <Card>
             <CardHeader className="flex-row items-center justify-between space-y-0">
-              <CardTitle className="text-xl">My orders</CardTitle>
+              <CardTitle className="text-xl">{t("waiter.myOrders")}</CardTitle>
               <div className="text-xs text-muted-foreground">{me?.name ?? ""}</div>
             </CardHeader>
             <CardContent className="space-y-3">
               {myOpenOrders.length === 0 ? (
-                <div className="text-sm text-muted-foreground">No orders.</div>
+                <div className="text-sm text-muted-foreground">{t("waiter.noOrders")}</div>
               ) : (
                 myOpenOrders.map((o) => (
                   <div
@@ -193,15 +256,17 @@ export function WaiterPage() {
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-2">
                         <span className="font-medium">
-                          {o.table?.name ?? o.tableId}
+                          {o.table?.name ?? o.tableId ?? ""}
                         </span>
                         {o.status === "DONE" ? (
                           <Badge variant="secondary" className="bg-success text-success-foreground text-[10px] uppercase">
-                            Ready to serve
+                            {t("waiter.readyToServe")}
                           </Badge>
                         ) : null}
                       </div>
-                      <div className="text-xs text-muted-foreground">{minutesSinceIso(o.createdAt)}m</div>
+                      <div className="text-xs text-muted-foreground">
+                        {t("common.minutesShort", { count: minutesSinceIso(o.createdAt, now) })}
+                      </div>
                     </div>
                     <ul className="mt-2 space-y-1 text-sm text-foreground">
                       {o.lines.map((l) => (
@@ -211,10 +276,14 @@ export function WaiterPage() {
                               {l.qty}× {l.menuItem?.name ?? l.menuItemId}
                             </span>
                             {l.note ? (
-                              <div className="text-xs text-muted-foreground">Note: {l.note}</div>
+                              <div className="text-xs text-muted-foreground">
+                                {t("waiter.note")}: {l.note}
+                              </div>
                             ) : null}
                           </div>
-                          <div className="text-xs text-muted-foreground">{l.status.toLowerCase().replace("_", " ")}</div>
+                          <div className="text-xs text-muted-foreground">
+                            {t(`orderLineStatus.${l.status}`)}
+                          </div>
                         </li>
                       ))}
                     </ul>
@@ -225,17 +294,17 @@ export function WaiterPage() {
                           variant="secondary"
                           type="button"
                           onClick={async () => {
-                            const ok = window.confirm("Cancel this order?");
+                            const ok = window.confirm(t("waiter.cancelOrderConfirm"));
                             if (!ok) return;
                             try {
                               await apiPatch(`/api/orders/${o.id}/cancel`, { reason: "canceled by waiter" });
-                              await refresh();
+                              await refreshOrders();
                             } catch (e) {
                               setError(e instanceof Error ? e.message : String(e));
                             }
                           }}
                         >
-                          Cancel order
+                          {t("waiter.cancelOrder")}
                         </Button>
                       </div>
                     ) : null}
@@ -247,15 +316,15 @@ export function WaiterPage() {
         </div>
       </Section>
 
-      <Section title="Menu" subtitle="Tap items to build the cart.">
+      <Section title={t("waiter.menu")} subtitle={t("waiter.menuSubtitle")}>
         <Card>
           <CardHeader className="flex-row items-center justify-between space-y-0 gap-4">
-            <CardTitle className="text-xl">Menu</CardTitle>
+            <CardTitle className="text-xl">{t("waiter.menu")}</CardTitle>
             <div className="relative flex-1 max-w-xs">
               <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
               <Input
                 className="pl-9"
-                placeholder="Search menu…"
+                placeholder={t("waiter.searchMenu")}
                 value={menuSearch}
                 onChange={(e) => setMenuSearch(e.target.value)}
               />
@@ -275,25 +344,26 @@ export function WaiterPage() {
                         type="button"
                         onClick={() => {
                           setCart((prev) => {
-                            const next = [...prev];
-                            const existing = next.find((l) => l.menuItemId === item.id && !l.note);
-                            if (existing) {
-                              existing.qty += 1;
-                              return next;
+                            const existingIdx = prev.findIndex(
+                              (l) => l.menuItemId === item.id && !l.note
+                            );
+                            if (existingIdx !== -1) {
+                              return prev.map((l, i) =>
+                                i === existingIdx ? { ...l, qty: l.qty + 1 } : l
+                              );
                             }
-                            next.push({ menuItemId: item.id, qty: 1 });
-                            return next;
+                            return [...prev, { menuItemId: item.id, qty: 1 }];
                           });
                         }}
                       >
                         <div className="font-medium">{item.name}</div>
                         <div className="mt-1 text-xs text-muted-foreground">
-                          Station: {item.station?.name ?? item.stationId}
+                          {t("waiter.station")}: {item.station?.name ?? item.stationId}
                         </div>
                       </Button>
                     ))}
                     {(itemsByCategory.get(c.id) ?? []).length === 0 ? (
-                      <div className="text-sm text-muted-foreground">No items.</div>
+                      <div className="text-sm text-muted-foreground">{t("waiter.noItems")}</div>
                     ) : null}
                   </div>
                 </div>
@@ -302,18 +372,18 @@ export function WaiterPage() {
 
             <aside className="rounded-xl border bg-muted/40 p-3">
               <div className="flex items-center justify-between">
-                <div className="font-medium">Cart</div>
+                <div className="font-medium">{t("waiter.cart")}</div>
                 <Button
                   size="sm"
                   variant="secondary"
                   onClick={() => setCart([])}
                   disabled={cart.length === 0}
                 >
-                  Clear
+                  {t("waiter.clear")}
                 </Button>
               </div>
               <div className="mt-2 text-xs text-muted-foreground">
-                Table: {selectedTableId ? (bootstrap?.tables.find((t) => t.id === selectedTableId)?.name ?? selectedTableId) : "—"}
+                {t("waiter.table")}: {selectedTableId ? (selectedTableName ?? selectedTableId) : "—"}
               </div>
 
               <ul className="mt-3 space-y-2">
@@ -326,7 +396,11 @@ export function WaiterPage() {
                         <Button
                           size="icon"
                           variant="secondary"
-                          onClick={() => setCart((prev) => prev.map((x, i) => (i === idx ? { ...x, qty: Math.max(1, x.qty - 1) } : x)))}
+                          onClick={() =>
+                            setCart((prev) =>
+                              prev.map((x, i) => (i === idx ? { ...x, qty: Math.max(1, x.qty - 1) } : x))
+                            )
+                          }
                         >
                           −
                         </Button>
@@ -334,7 +408,11 @@ export function WaiterPage() {
                         <Button
                           size="icon"
                           variant="secondary"
-                          onClick={() => setCart((prev) => prev.map((x, i) => (i === idx ? { ...x, qty: x.qty + 1 } : x)))}
+                          onClick={() =>
+                            setCart((prev) =>
+                              prev.map((x, i) => (i === idx ? { ...x, qty: x.qty + 1 } : x))
+                            )
+                          }
                         >
                           +
                         </Button>
@@ -344,28 +422,39 @@ export function WaiterPage() {
                           variant="secondary"
                           onClick={() => setCart((prev) => prev.filter((_, i) => i !== idx))}
                         >
-                          Remove
+                          {t("waiter.remove")}
                         </Button>
                       </div>
                       <Textarea
                         className="mt-2"
-                        placeholder="Note (optional)"
+                        placeholder={t("waiter.notePlaceholder")}
                         value={l.note ?? ""}
                         onChange={(e) => {
                           const note = e.target.value;
-                          setCart((prev) => prev.map((x, i) => (i === idx ? { ...x, note: note || undefined } : x)));
+                          setCart((prev) =>
+                            prev.map((x, i) => {
+                              if (i !== idx) return x;
+                              if (note) {
+                                return { ...x, note };
+                              }
+                              const { note: _removed, ...rest } = x;
+                              return rest;
+                            })
+                          );
                         }}
                       />
                     </li>
                   );
                 })}
-                {cart.length === 0 ? <div className="text-sm text-muted-foreground">Empty.</div> : null}
+                {cart.length === 0 ? (
+                  <div className="text-sm text-muted-foreground">{t("waiter.cartEmpty")}</div>
+                ) : null}
               </ul>
 
               {orderSuccess ? (
                 <Alert variant="success" className="mt-4">
                   <CheckCircle2 className="h-4 w-4" />
-                  <AlertDescription>Order sent successfully!</AlertDescription>
+                  <AlertDescription>{t("waiter.orderSent")}</AlertDescription>
                 </Alert>
               ) : null}
 
@@ -375,7 +464,7 @@ export function WaiterPage() {
                 disabled={!selectedTableId || cart.length === 0 || sending}
                 onClick={() => setShowSendDialog(true)}
               >
-                {sending ? "Sending…" : "Send order"}
+                {sending ? t("waiter.sendingOrder") : t("waiter.sendOrder")}
               </Button>
             </aside>
           </CardContent>
@@ -385,17 +474,17 @@ export function WaiterPage() {
       <Dialog open={showSendDialog} onOpenChange={setShowSendDialog}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Send order?</DialogTitle>
+            <DialogTitle>{t("waiter.sendOrderConfirmTitle")}</DialogTitle>
             <DialogDescription>
-              You're about to send {cart.length} item{cart.length !== 1 ? 's' : ''} to the kitchen/bar.
+              {t("waiter.sendOrderConfirmDescription", { count: totalCartQty })}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
             <Button variant="secondary" onClick={() => setShowSendDialog(false)}>
-              Cancel
+              {t("common.cancel")}
             </Button>
             <Button onClick={() => void sendOrder()}>
-              Send order
+              {t("waiter.sendOrder")}
             </Button>
           </DialogFooter>
         </DialogContent>

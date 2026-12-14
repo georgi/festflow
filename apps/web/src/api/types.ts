@@ -8,7 +8,7 @@ export type MenuCategory = { id: string; name: string; sortOrder: number; active
 export type MenuItem = {
   id: string;
   name: string;
-  priceCents: number;
+  priceCents?: number;
   soldOut: boolean;
   active: boolean;
   categoryId: string;
@@ -18,6 +18,7 @@ export type MenuItem = {
 };
 
 export type OrderStatus = "OPEN" | "DONE" | "CANCELED";
+export type PaymentStatus = "UNPAID" | "PAID";
 export type OrderLineStatus = "OPEN" | "IN_PROGRESS" | "DONE" | "CANCELED";
 
 export type OrderLine = {
@@ -25,6 +26,7 @@ export type OrderLine = {
   qty: number;
   note?: string | null;
   status: OrderLineStatus;
+  unitPriceCents?: number;
   menuItemId: string;
   stationId: string;
   menuItem?: MenuItem;
@@ -34,9 +36,11 @@ export type OrderLine = {
 export type Order = {
   id: string;
   status: OrderStatus;
+  paymentStatus: PaymentStatus;
+  paidAt?: string | null;
   createdAt: string;
   createdByName: string;
-  tableId: string;
+  tableId?: string;
   table?: Table;
   lines: OrderLine[];
 };

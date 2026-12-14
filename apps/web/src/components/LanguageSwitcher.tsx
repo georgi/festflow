@@ -1,13 +1,15 @@
-import { useTranslation } from 'react-i18next';
-import { Button } from '@/components/ui/button';
-import { Languages } from 'lucide-react';
+import { useTranslation } from "react-i18next";
+import { Button } from "@/components/ui/button";
+import { Languages } from "lucide-react";
 
 export function LanguageSwitcher() {
   const { i18n } = useTranslation();
+  const currentLang = i18n.resolvedLanguage ?? i18n.language ?? "";
+  const isGerman = currentLang.toLowerCase().startsWith("de");
 
   const toggleLanguage = () => {
-    const newLang = i18n.language === 'de' ? 'en' : 'de';
-    i18n.changeLanguage(newLang);
+    const newLang = isGerman ? "en" : "de";
+    void i18n.changeLanguage(newLang);
   };
 
   return (
@@ -18,7 +20,7 @@ export function LanguageSwitcher() {
       className="gap-2"
     >
       <Languages className="h-4 w-4" />
-      {i18n.language === 'de' ? 'EN' : 'DE'}
+      {isGerman ? "EN" : "DE"}
     </Button>
   );
 }

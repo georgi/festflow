@@ -15,8 +15,7 @@ import { KitchenPage } from "./views/KitchenPage";
 import { LoginPage } from "./views/LoginPage";
 import { WaiterPage } from "./views/WaiterPage";
 import { LanguageSwitcher } from "./components/LanguageSwitcher";
-
-type Role = "WAITER" | "KITCHEN" | "BAR" | "CASHIER" | "ADMIN";
+import type { Role } from "./api/types";
 
 // Check if user's roles intersect with allowed roles
 function canRolesAccessRoute(userRoles: Role[], allowedRoles: Role[]): boolean {
@@ -93,7 +92,7 @@ const cashierRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/cashier",
   beforeLoad: async ({ location }) => {
-    await requireRole(["CASHIER"], location.pathname);
+    await requireRole(["CASHIER", "ADMIN"], location.pathname);
   },
   component: () => (
     <>
