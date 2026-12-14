@@ -22,6 +22,7 @@
   "build": {
     "appId": "com.festflow.app",
     "productName": "FestFlow",
+    "afterPack": "scripts/after-pack.cjs",
     "directories": {
       "output": "out"
     },

@@ -2,12 +2,13 @@
 /**
  * Prepares the standalone server bundle (apps/server/bundle) for Electron packaging:
  * - Copies compiled dist/, prisma/ (excluding local SQLite db files), and prisma.config.ts
- * - Generates a production package.json with runtime dependencies (including @prisma/client and prisma)
- * - Installs production node_modules (non-symlinked) and runs `prisma generate`
+ * - Generates a production package.json with runtime dependencies (pinned to workspace-installed versions when available)
+ * - Installs production node_modules (non-symlinked) and runs `prisma generate` using the workspace Prisma CLI
  */
 
-import { execSync } from 'node:child_process';
+import { execFileSync, execSync } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -39,6 +40,20 @@ if (!fs.existsSync(prismaConfigPath)) {
 }
 
 const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
+const serverRequire = createRequire(pkgPath);
+
+function resolveInstalledVersion(name, fallbackRange) {
+  try {
+    const depPkgPath = serverRequire.resolve(`${name}/package.json`);
+    const depPkg = JSON.parse(fs.readFileSync(depPkgPath, 'utf-8'));
+    if (depPkg.version) {
+      return depPkg.version;
+    }
+  } catch {
+    // Fall back to declared semver range if not installed in workspace
+  }
+  return fallbackRange;
+}
 
 function resolveDependency(name) {
   const version = pkg.dependencies?.[name] ?? pkg.devDependencies?.[name];
@@ -47,16 +62,41 @@ function resolveDependency(name) {
       `Required runtime dependency "${name}" not found in dependencies or devDependencies of ${pkgPath}`
     );
   }
-  return version;
+  return resolveInstalledVersion(name, version);
 }
+
+function resolvePrismaCliPath(targetPkgPath) {
+  const targetRequire = createRequire(targetPkgPath);
+  const prismaPkgPath = targetRequire.resolve('prisma/package.json');
+  const prismaPkg = JSON.parse(fs.readFileSync(prismaPkgPath, 'utf-8'));
+  const binRel =
+    typeof prismaPkg.bin === 'string'
+      ? prismaPkg.bin
+      : prismaPkg.bin?.prisma;
+  if (!binRel) {
+    throw new Error(`Unable to locate prisma CLI binary in ${prismaPkgPath}`);
+  }
+  const cliPath = path.resolve(path.dirname(prismaPkgPath), binRel);
+  if (!fs.existsSync(cliPath)) {
+    throw new Error(`Prisma CLI entrypoint not found at ${cliPath}`);
+  }
+  return cliPath;
+}
+
+const pinnedDeps = {};
+for (const [depName, depRange] of Object.entries(pkg.dependencies ?? {})) {
+  pinnedDeps[depName] = resolveInstalledVersion(depName, depRange);
+}
+pinnedDeps['@prisma/client'] = resolveDependency('@prisma/client');
 
 const prodPkg = {
   name: pkg.name,
   private: true,
   type: pkg.type,
-  dependencies: {
-    ...(pkg.dependencies ?? {}),
-    '@prisma/client': resolveDependency('@prisma/client'),
+  dependencies: pinnedDeps,
+  // Installed only to run `prisma generate` into bundle/node_modules/.prisma/client,
+  // then pruned with `npm prune --omit=dev` so the desktop app doesn't ship ~100MB of CLI/engines.
+  devDependencies: {
     prisma: resolveDependency('prisma'),
   },
 };
@@ -82,28 +122,52 @@ fs.writeFileSync(outputPkgPath, `${JSON.stringify(prodPkg, null, 2)}\n`);
 console.log('Prepared server bundle files at:', bundleDir);
 
 if (!skipInstall) {
-  // Strip pnpm lifecycle/exec env vars so npm install runs cleanly when invoked via pnpm scripts
+  // Strip pnpm lifecycle/exec env vars so npm install runs cleanly when invoked via pnpm scripts.
+  // Preserves Windows system vars (ComSpec, SystemRoot, Path/PATH, USERPROFILE, etc.).
   const bundleEnv = Object.fromEntries(
     Object.entries(process.env).filter(
       ([key]) =>
-        !/^(npm_execpath|npm_lifecycle_|npm_package_|npm_node_execpath|npm_command|npm_config_verify_deps_before_run|npm_config_npm_globalconfig)/i.test(
+        !/^(npm_execpath|npm_lifecycle_|npm_package_|npm_node_execpath|npm_command|npm_config_verify_deps_before_run|npm_config_npm_globalconfig|npm_config_user_agent|npm_config_recursive|INIT_CWD)/i.test(
           key
         )
     )
   );
   bundleEnv.DATABASE_URL = process.env.DATABASE_URL || 'file:./prisma/dev.db';
 
-  console.log('Installing production server dependencies...');
-  execSync('npm install --omit=dev', {
+  console.log('Installing server bundle dependencies...');
+  // Use shell via execSync so npm.cmd resolves cleanly on Windows (avoids Node 20.12+ EINVAL on .cmd)
+  execSync('npm install --no-audit --no-fund', {
     cwd: bundleDir,
     stdio: 'inherit',
     env: bundleEnv,
   });
 
+  const prismaCliPath = resolvePrismaCliPath(outputPkgPath);
   console.log('Generating Prisma client for server bundle...');
-  execSync('npx prisma generate', {
+  // Invoke the bundle's Prisma CLI directly via node to avoid npx/PATH/shell quoting quirks on Windows.
+  execFileSync(process.execPath, [prismaCliPath, 'generate'], {
     cwd: bundleDir,
     stdio: 'inherit',
     env: bundleEnv,
   });
+
+  console.log('Removing build-only Prisma CLI from server bundle...');
+  execSync('npm uninstall prisma --ignore-scripts --no-audit --no-fund', {
+    cwd: bundleDir,
+    stdio: 'inherit',
+    env: bundleEnv,
+  });
+
+  const generatedClientEntry = path.join(
+    bundleDir,
+    'node_modules',
+    '.prisma',
+    'client',
+    'index.js'
+  );
+  if (!fs.existsSync(generatedClientEntry)) {
+    throw new Error(
+      `Prisma client generation did not produce expected file: ${generatedClientEntry}`
+    );
+  }
 }
