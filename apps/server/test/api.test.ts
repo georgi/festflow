@@ -21,7 +21,11 @@ const migrationsDir = path.resolve(testDir, "../prisma/migrations");
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "festflow-server-test-"));
 const dbPath = path.join(tmpDir, "test.db");
-process.env.DATABASE_URL = `file:${dbPath}`;
+const normalizedDbPath =
+  process.platform === "win32" && !dbPath.startsWith("\\\\")
+    ? dbPath.replace(/\\/g, "/")
+    : dbPath;
+process.env.DATABASE_URL = `file:${normalizedDbPath}`;
 process.env.SESSION_SECRET = "test-session-secret-0123456789abcdef";
 process.env.COOKIE_SECURE = "false";
 
@@ -196,10 +200,29 @@ before(async () => {
   wsBaseUrl = `ws://127.0.0.1:${addr.port}`;
 });
 
+async function removeDirWithRetry(dirPath: string, retries = 10, delayMs = 100) {
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    try {
+      fs.rmSync(dirPath, { recursive: true, force: true });
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (attempt < retries && (code === "EBUSY" || code === "EPERM" || code === "ENOTEMPTY")) {
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        continue;
+      }
+      if (process.platform === "win32" && (code === "EBUSY" || code === "EPERM")) {
+        return;
+      }
+      throw err;
+    }
+  }
+}
+
 after(async () => {
   await testServer?.close();
   await prisma.$disconnect();
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  await removeDirWithRetry(tmpDir);
 });
 
 describe("Auth, PIN hashing, cookie security & rate limiting", () => {
