@@ -478,11 +478,12 @@ export async function launchPackagedApp(options = {}) {
 
     let closeError = null;
     if (!exited) {
+      let closeTimer = null;
       try {
         await Promise.race([
           electronApp.close(),
-          new Promise((_, reject) =>
-            setTimeout(
+          new Promise((_, reject) => {
+            closeTimer = setTimeout(
               () =>
                 reject(
                   new Error(
@@ -490,8 +491,9 @@ export async function launchPackagedApp(options = {}) {
                   )
                 ),
               closeTimeoutMs
-            )
-          ),
+            );
+            closeTimer.unref?.();
+          }),
         ]);
       } catch (err) {
         closeError = err;
@@ -499,6 +501,11 @@ export async function launchPackagedApp(options = {}) {
           proc?.kill("SIGKILL");
         } catch {
           // ignore
+        }
+      } finally {
+        if (closeTimer) {
+          clearTimeout(closeTimer);
+          closeTimer = null;
         }
       }
     }

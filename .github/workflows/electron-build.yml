@@ -75,7 +75,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ -x "apps/electron/out/mac-arm64/FestFlow.app/Contents/MacOS/FestFlow" ]; then
+          ARCH="$(uname -m)"
+          if [ "$ARCH" = "arm64" ] && [ -x "apps/electron/out/mac-arm64/FestFlow.app/Contents/MacOS/FestFlow" ]; then
+            APP_PATH="apps/electron/out/mac-arm64/FestFlow.app/Contents/MacOS/FestFlow"
+          elif [ "$ARCH" != "arm64" ] && [ -x "apps/electron/out/mac/FestFlow.app/Contents/MacOS/FestFlow" ]; then
+            APP_PATH="apps/electron/out/mac/FestFlow.app/Contents/MacOS/FestFlow"
+          elif [ -x "apps/electron/out/mac-arm64/FestFlow.app/Contents/MacOS/FestFlow" ]; then
             APP_PATH="apps/electron/out/mac-arm64/FestFlow.app/Contents/MacOS/FestFlow"
           elif [ -x "apps/electron/out/mac/FestFlow.app/Contents/MacOS/FestFlow" ]; then
             APP_PATH="apps/electron/out/mac/FestFlow.app/Contents/MacOS/FestFlow"
