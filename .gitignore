@@ -18,6 +18,7 @@ dist
 
 # Electron build output
 apps/electron/out
+apps/electron/e2e-artifacts
 **/out
 
 # Server bundle for electron packaging
