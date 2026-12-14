@@ -116,13 +116,14 @@ function waitForServer(url, { timeout = 30000, interval = 200, signal } = {}) {
 }
 
 async function startServer() {
-  if (serverProcess) {
-    return;
-  }
   if (serverStartPromise) {
     return serverStartPromise;
   }
+  if (serverProcess) {
+    return;
+  }
 
+  console.log("Starting FestFlow server...");
   serverStartPromise = (async () => {
     const serverRoot = getServerRoot();
     const serverEntry = resolveServerEntry(serverRoot);
@@ -234,6 +235,8 @@ async function startServer() {
         serverProcess = null;
       }
     });
+
+    console.log("Server started successfully");
   })();
 
   try {
@@ -273,11 +276,7 @@ function createWindow() {
 }
 
 async function ensureServerAndOpenWindow() {
-  if (!serverProcess) {
-    console.log("Starting FestFlow server...");
-    await startServer();
-    console.log("Server started successfully");
-  }
+  await startServer();
   if (BrowserWindow.getAllWindows().length === 0) {
     createWindow();
   }
