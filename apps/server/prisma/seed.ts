@@ -13,10 +13,11 @@ async function upsertUserWithRoles(
   roles: Role[],
   pin: string
 ) {
+  const pinHash = await hashPin(pin);
   const user = await prisma.user.upsert({
     where: { name },
-    update: { active: true, pinHash: hashPin(pin) },
-    create: { name, pinHash: hashPin(pin) }
+    update: { active: true, pinHash },
+    create: { name, pinHash }
   });
 
   // Delete existing roles and recreate

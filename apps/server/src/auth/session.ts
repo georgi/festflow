@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
-import type { Request, Response } from "express";
+import type http from "node:http";
+import type { Response } from "express";
 
 type SessionPayload = {
   uid: string;
@@ -11,8 +12,29 @@ export type SessionUser = {
   id: string;
 };
 
-function getSessionSecret() {
-  return process.env.SESSION_SECRET ?? "dev-only-change-me";
+let generatedProductionSecret: string | null = null;
+
+function getSessionSecret(): string {
+  const envSecret = process.env.SESSION_SECRET;
+  if (envSecret && envSecret.trim().length > 0) {
+    return envSecret;
+  }
+
+  if (process.env.NODE_ENV !== "production") {
+    return "dev-only-change-me";
+  }
+
+  if (!generatedProductionSecret) {
+    generatedProductionSecret = crypto.randomBytes(32).toString("hex");
+    console.warn(
+      "[auth] SESSION_SECRET is not set in production; generated an ephemeral per-process secret. Sessions will reset on restart."
+    );
+  }
+  return generatedProductionSecret;
+}
+
+function isCookieSecure(): boolean {
+  return process.env.COOKIE_SECURE === "true";
 }
 
 function base64UrlEncode(buf: Buffer) {
@@ -32,7 +54,7 @@ function sign(dataB64: string) {
   return base64UrlEncode(crypto.createHmac("sha256", getSessionSecret()).update(dataB64).digest());
 }
 
-function getCookie(req: Request, name: string) {
+function getCookie(req: Pick<http.IncomingMessage, "headers">, name: string) {
   const header = req.headers.cookie;
   if (!header) return null;
   const parts = header.split(";").map((p) => p.trim());
@@ -41,7 +63,13 @@ function getCookie(req: Request, name: string) {
     if (idx === -1) continue;
     const k = part.slice(0, idx);
     const v = part.slice(idx + 1);
-    if (k === name) return decodeURIComponent(v);
+    if (k === name) {
+      try {
+        return decodeURIComponent(v);
+      } catch {
+        return null;
+      }
+    }
   }
   return null;
 }
@@ -62,7 +90,7 @@ export function setSessionCookie(res: Response, user: SessionUser) {
   res.cookie(COOKIE_NAME, token, {
     httpOnly: true,
     sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
+    secure: isCookieSecure(),
     maxAge: ONE_DAY_MS,
     path: "/"
   });
@@ -72,18 +100,26 @@ export function clearSessionCookie(res: Response) {
   res.cookie(COOKIE_NAME, "", {
     httpOnly: true,
     sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
+    secure: isCookieSecure(),
     maxAge: 0,
     path: "/"
   });
 }
 
-export function readSessionUser(req: Request): SessionUser | null {
+export function readSessionUser(req: Pick<http.IncomingMessage, "headers">): SessionUser | null {
   const token = getCookie(req, COOKIE_NAME);
   if (!token) return null;
-  const [dataB64, sig] = token.split(".");
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const [dataB64, sig] = parts;
   if (!dataB64 || !sig) return null;
-  if (sign(dataB64) !== sig) return null;
+
+  const expectedSig = sign(dataB64);
+  const sigBuf = Buffer.from(sig, "utf8");
+  const expectedBuf = Buffer.from(expectedSig, "utf8");
+  if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+    return null;
+  }
 
   try {
     const payload = JSON.parse(base64UrlDecode(dataB64).toString("utf8")) as SessionPayload;
@@ -95,4 +131,3 @@ export function readSessionUser(req: Request): SessionUser | null {
     return null;
   }
 }
-

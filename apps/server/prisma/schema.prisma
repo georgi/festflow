@@ -140,12 +140,13 @@ model Order {
 }
 
 model OrderLine {
-  id        String          @id @default(cuid())
-  qty       Int
-  note      String?
-  status    OrderLineStatus @default(OPEN)
-  createdAt DateTime        @default(now())
-  updatedAt DateTime        @updatedAt
+  id             String          @id @default(cuid())
+  qty            Int
+  unitPriceCents Int             @default(0)
+  note           String?
+  status         OrderLineStatus @default(OPEN)
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
 
   orderId String
   order   Order @relation(fields: [orderId], references: [id], onDelete: Cascade)

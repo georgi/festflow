@@ -1,14 +1,105 @@
 import express from "express";
+import type { OrderStatus, Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "../db";
 import { asyncHandler, sendBadRequest, sendNotFound } from "../lib/http";
 import type { RealtimeEvent } from "../realtime";
 import { requireAuth, requireRole } from "../auth/middleware";
+import type { AuthUser } from "../auth/middleware";
 import { hashPin, verifyPin } from "../auth/pin";
 import { clearSessionCookie, setSessionCookie } from "../auth/session";
 
+const VALID_ORDER_STATUSES: ReadonlySet<string> = new Set(["OPEN", "DONE", "CANCELED"]);
+const ROLE_ENUM = z.enum(["WAITER", "KITCHEN", "BAR", "CASHIER", "ADMIN"]);
+
+function isOrderStatus(value: string): value is OrderStatus {
+  return VALID_ORDER_STATUSES.has(value);
+}
+
+function canViewPrices(roles: AuthUser["roles"]): boolean {
+  return roles.includes("CASHIER") || roles.includes("ADMIN");
+}
+
+function stripMenuItemPrice<T extends { priceCents?: number }>(item: T): Omit<T, "priceCents"> {
+  const { priceCents: _priceCents, ...rest } = item;
+  return rest;
+}
+
+function stripOrderPrices<
+  T extends {
+    lines: Array<{
+      unitPriceCents?: number;
+      menuItem: { priceCents?: number };
+    }>;
+  }
+>(order: T) {
+  return {
+    ...order,
+    lines: order.lines.map(({ unitPriceCents: _unitPriceCents, menuItem, ...line }) => ({
+      ...line,
+      menuItem: stripMenuItemPrice(menuItem)
+    }))
+  };
+}
+
+class LoginRateLimiter {
+  private readonly attempts = new Map<string, number[]>();
+  private lastCleanup = Date.now();
+
+  constructor(
+    private readonly maxFailedAttempts = 5,
+    private readonly windowMs = 60_000
+  ) {}
+
+  private cleanupIfNeeded(now: number) {
+    if (now - this.lastCleanup < this.windowMs && this.attempts.size < 1000) {
+      return;
+    }
+    this.lastCleanup = now;
+    const cutoff = now - this.windowMs;
+    for (const [key, timestamps] of this.attempts.entries()) {
+      const recent = timestamps.filter((t) => t > cutoff);
+      if (recent.length === 0) {
+        this.attempts.delete(key);
+      } else {
+        this.attempts.set(key, recent);
+      }
+    }
+  }
+
+  private getRecent(key: string, now: number): number[] {
+    const existing = this.attempts.get(key);
+    if (!existing) return [];
+    const cutoff = now - this.windowMs;
+    const recent = existing.filter((t) => t > cutoff);
+    if (recent.length === 0) {
+      this.attempts.delete(key);
+    } else if (recent.length !== existing.length) {
+      this.attempts.set(key, recent);
+    }
+    return recent;
+  }
+
+  isLimited(key: string, now = Date.now()): boolean {
+    this.cleanupIfNeeded(now);
+    return this.getRecent(key, now).length >= this.maxFailedAttempts;
+  }
+
+  recordFailure(key: string, now = Date.now()): void {
+    this.cleanupIfNeeded(now);
+    const recent = this.getRecent(key, now);
+    recent.push(now);
+    this.attempts.set(key, recent);
+  }
+
+  clear(key: string): void {
+    this.attempts.delete(key);
+  }
+}
+
 export function createApiRouter(opts: { broadcast: (event: RealtimeEvent) => void }) {
   const router = express.Router();
+  const loginRateLimiter = new LoginRateLimiter();
 
   router.get("/health", (_req, res) => {
     res.json({ ok: true });
@@ -32,11 +123,13 @@ export function createApiRouter(opts: { broadcast: (event: RealtimeEvent) => voi
         orderBy: { name: "asc" },
         select: { id: true, name: true, roles: { select: { role: true } } }
       });
-      res.json(users.map((u) => ({
-        id: u.id,
-        name: u.name,
-        roles: u.roles.map((r) => r.role)
-      })));
+      res.json(
+        users.map((u) => ({
+          id: u.id,
+          name: u.name,
+          roles: u.roles.map((r) => r.role)
+        }))
+      );
     })
   );
 
@@ -58,6 +151,20 @@ export function createApiRouter(opts: { broadcast: (event: RealtimeEvent) => voi
         })
         .safeParse(req.body);
 
+      if (!bodyByUserId.success && !bodyByName.success) {
+        return sendBadRequest(res, "Invalid login payload");
+      }
+
+      const clientIp = req.ip || req.socket.remoteAddress || "unknown";
+      const rateKey = bodyByUserId.success
+        ? `${clientIp}:id:${bodyByUserId.data.userId}`
+        : `${clientIp}:name:${bodyByName.data!.name.toLowerCase()}`;
+
+      if (loginRateLimiter.isLimited(rateKey)) {
+        res.status(429).json({ error: "Too many login attempts" });
+        return;
+      }
+
       let user;
       let pin: string;
 
@@ -68,24 +175,27 @@ export function createApiRouter(opts: { broadcast: (event: RealtimeEvent) => voi
           include: { roles: true }
         });
         pin = bodyByUserId.data.pin;
-      } else if (bodyByName.success) {
+      } else {
         // Fallback: login by name
         user = await prisma.user.findUnique({
-          where: { name: bodyByName.data.name },
+          where: { name: bodyByName.data!.name },
           include: { roles: true }
         });
-        pin = bodyByName.data.pin;
-      } else {
-        return sendBadRequest(res, "Invalid login payload");
+        pin = bodyByName.data!.pin;
       }
 
       if (!user || !user.active || !user.pinHash) {
-        return res.status(401).json({ error: "Invalid credentials" });
+        loginRateLimiter.recordFailure(rateKey);
+        res.status(401).json({ error: "Invalid credentials" });
+        return;
       }
-      if (!verifyPin(pin, user.pinHash)) {
-        return res.status(401).json({ error: "Invalid credentials" });
+      if (!(await verifyPin(pin, user.pinHash))) {
+        loginRateLimiter.recordFailure(rateKey);
+        res.status(401).json({ error: "Invalid credentials" });
+        return;
       }
 
+      loginRateLimiter.clear(rateKey);
       setSessionCookie(res, { id: user.id });
       res.json({
         user: {
@@ -115,14 +225,16 @@ export function createApiRouter(opts: { broadcast: (event: RealtimeEvent) => voi
         orderBy: { name: "asc" },
         include: { roles: true }
       });
-      res.json(users.map((u) => ({
-        id: u.id,
-        name: u.name,
-        active: u.active,
-        roles: u.roles.map((r) => r.role),
-        createdAt: u.createdAt,
-        updatedAt: u.updatedAt
-      })));
+      res.json(
+        users.map((u) => ({
+          id: u.id,
+          name: u.name,
+          active: u.active,
+          roles: u.roles.map((r) => r.role),
+          createdAt: u.createdAt,
+          updatedAt: u.updatedAt
+        }))
+      );
     })
   );
 
@@ -134,23 +246,27 @@ export function createApiRouter(opts: { broadcast: (event: RealtimeEvent) => voi
       const body = z
         .object({
           name: z.string().min(1),
-          roles: z.array(z.enum(["WAITER", "KITCHEN", "BAR", "CASHIER", "ADMIN"])).min(1),
+          roles: z.array(ROLE_ENUM).min(1),
           pin: z.string().min(3).max(12)
         })
         .safeParse(req.body);
       if (!body.success) return sendBadRequest(res, "Invalid user payload");
 
+      const uniqueRoles = [...new Set(body.data.roles)];
+      const pinHash = await hashPin(body.data.pin);
+
       const created = await prisma.user.create({
         data: {
           name: body.data.name,
-          pinHash: hashPin(body.data.pin),
+          pinHash,
           roles: {
-            create: body.data.roles.map((role) => ({ role }))
+            create: uniqueRoles.map((role) => ({ role }))
           }
         },
         include: { roles: true }
       });
 
+      opts.broadcast({ type: "db.change", ts: Date.now(), entity: "user", id: created.id });
       res.status(201).json({
         id: created.id,
         name: created.name,
@@ -158,6 +274,59 @@ export function createApiRouter(opts: { broadcast: (event: RealtimeEvent) => voi
         roles: created.roles.map((r) => r.role),
         createdAt: created.createdAt,
         updatedAt: created.updatedAt
+      });
+    })
+  );
+
+  router.patch(
+    "/users/:id",
+    asyncHandler(async (req, res) => {
+      const user = await requireRole(req, res, ["ADMIN"]);
+      if (!user) return;
+      const { id } = z.object({ id: z.string().min(1) }).parse(req.params);
+      const body = z
+        .object({
+          active: z.boolean().optional(),
+          roles: z.array(ROLE_ENUM).min(1).optional(),
+          pin: z.string().min(3).max(12).optional()
+        })
+        .safeParse(req.body);
+      if (!body.success) return sendBadRequest(res, "Invalid user payload");
+
+      const pinHash = body.data.pin !== undefined ? await hashPin(body.data.pin) : undefined;
+      const uniqueRoles = body.data.roles !== undefined ? [...new Set(body.data.roles)] : undefined;
+
+      const updated = await prisma.$transaction(async (tx) => {
+        const updateData: Prisma.UserUpdateInput = {};
+        if (body.data.active !== undefined) updateData.active = body.data.active;
+        if (pinHash !== undefined) updateData.pinHash = pinHash;
+
+        await tx.user.update({
+          where: { id },
+          data: updateData
+        });
+
+        if (uniqueRoles !== undefined) {
+          await tx.userRole.deleteMany({ where: { userId: id } });
+          await tx.userRole.createMany({
+            data: uniqueRoles.map((role) => ({ userId: id, role }))
+          });
+        }
+
+        return tx.user.findUniqueOrThrow({
+          where: { id },
+          include: { roles: true }
+        });
+      });
+
+      opts.broadcast({ type: "db.change", ts: Date.now(), entity: "user", id: updated.id });
+      res.json({
+        id: updated.id,
+        name: updated.name,
+        active: updated.active,
+        roles: updated.roles.map((r) => r.role),
+        createdAt: updated.createdAt,
+        updatedAt: updated.updatedAt
       });
     })
   );
@@ -178,15 +347,19 @@ export function createApiRouter(opts: { broadcast: (event: RealtimeEvent) => voi
         })
       ]);
 
-      res.json({ tables, stations, categories, items });
+      const sanitizedItems = canViewPrices(user.roles)
+        ? items
+        : items.map((item) => stripMenuItemPrice(item));
+
+      res.json({ tables, stations, categories, items: sanitizedItems });
     })
   );
 
   // Tables
   router.get(
     "/tables",
-    asyncHandler(async (_req, res) => {
-      const user = await requireRole(_req, res, ["ADMIN"]);
+    asyncHandler(async (req, res) => {
+      const user = await requireRole(req, res, ["ADMIN"]);
       if (!user) return;
       res.json(await prisma.table.findMany({ orderBy: { name: "asc" } }));
     })
@@ -213,7 +386,12 @@ export function createApiRouter(opts: { broadcast: (event: RealtimeEvent) => voi
       const { id } = z.object({ id: z.string().min(1) }).parse(req.params);
       const body = z.object({ name: z.string().min(1).optional(), active: z.boolean().optional() }).safeParse(req.body);
       if (!body.success) return sendBadRequest(res, "Invalid table payload");
-      const table = await prisma.table.update({ where: { id }, data: body.data });
+
+      const data: Prisma.TableUpdateInput = {};
+      if (body.data.name !== undefined) data.name = body.data.name;
+      if (body.data.active !== undefined) data.active = body.data.active;
+
+      const table = await prisma.table.update({ where: { id }, data });
       opts.broadcast({ type: "db.change", ts: Date.now(), entity: "table", id: table.id });
       res.json(table);
     })
@@ -222,8 +400,8 @@ export function createApiRouter(opts: { broadcast: (event: RealtimeEvent) => voi
   // Stations
   router.get(
     "/stations",
-    asyncHandler(async (_req, res) => {
-      const user = await requireRole(_req, res, ["ADMIN"]);
+    asyncHandler(async (req, res) => {
+      const user = await requireRole(req, res, ["ADMIN"]);
       if (!user) return;
       res.json(await prisma.station.findMany({ orderBy: { name: "asc" } }));
     })
@@ -261,7 +439,13 @@ export function createApiRouter(opts: { broadcast: (event: RealtimeEvent) => voi
         })
         .safeParse(req.body);
       if (!body.success) return sendBadRequest(res, "Invalid station payload");
-      const station = await prisma.station.update({ where: { id }, data: body.data });
+
+      const data: Prisma.StationUpdateInput = {};
+      if (body.data.name !== undefined) data.name = body.data.name;
+      if (body.data.type !== undefined) data.type = body.data.type;
+      if (body.data.active !== undefined) data.active = body.data.active;
+
+      const station = await prisma.station.update({ where: { id }, data });
       opts.broadcast({ type: "db.change", ts: Date.now(), entity: "station", id: station.id });
       res.json(station);
     })
@@ -270,8 +454,8 @@ export function createApiRouter(opts: { broadcast: (event: RealtimeEvent) => voi
   // Menu categories
   router.get(
     "/menu/categories",
-    asyncHandler(async (_req, res) => {
-      const user = await requireRole(_req, res, ["ADMIN"]);
+    asyncHandler(async (req, res) => {
+      const user = await requireRole(req, res, ["ADMIN"]);
       if (!user) return;
       res.json(await prisma.menuCategory.findMany({ orderBy: { sortOrder: "asc" } }));
     })
@@ -308,7 +492,13 @@ export function createApiRouter(opts: { broadcast: (event: RealtimeEvent) => voi
         })
         .safeParse(req.body);
       if (!body.success) return sendBadRequest(res, "Invalid category payload");
-      const category = await prisma.menuCategory.update({ where: { id }, data: body.data });
+
+      const data: Prisma.MenuCategoryUpdateInput = {};
+      if (body.data.name !== undefined) data.name = body.data.name;
+      if (body.data.sortOrder !== undefined) data.sortOrder = body.data.sortOrder;
+      if (body.data.active !== undefined) data.active = body.data.active;
+
+      const category = await prisma.menuCategory.update({ where: { id }, data });
       opts.broadcast({ type: "db.change", ts: Date.now(), entity: "menuCategory", id: category.id });
       res.json(category);
     })
@@ -321,8 +511,12 @@ export function createApiRouter(opts: { broadcast: (event: RealtimeEvent) => voi
       const user = await requireRole(req, res, ["ADMIN"]);
       if (!user) return;
       const includeSoldOut = req.query.includeSoldOut === "1";
+      const includeInactive = req.query.includeInactive === "1";
       const items = await prisma.menuItem.findMany({
-        where: { active: true, ...(includeSoldOut ? {} : { soldOut: false }) },
+        where: {
+          ...(includeInactive ? {} : { active: true }),
+          ...(includeSoldOut ? {} : { soldOut: false })
+        },
         orderBy: { name: "asc" },
         include: { station: true, category: true }
       });
@@ -384,9 +578,17 @@ export function createApiRouter(opts: { broadcast: (event: RealtimeEvent) => voi
         .safeParse(req.body);
       if (!body.success) return sendBadRequest(res, "Invalid menu item payload");
 
+      const data: Prisma.MenuItemUncheckedUpdateInput = {};
+      if (body.data.name !== undefined) data.name = body.data.name;
+      if (body.data.priceCents !== undefined) data.priceCents = body.data.priceCents;
+      if (body.data.soldOut !== undefined) data.soldOut = body.data.soldOut;
+      if (body.data.active !== undefined) data.active = body.data.active;
+      if (body.data.categoryId !== undefined) data.categoryId = body.data.categoryId;
+      if (body.data.stationId !== undefined) data.stationId = body.data.stationId;
+
       const item = await prisma.menuItem.update({
         where: { id },
-        data: body.data,
+        data,
         include: { station: true, category: true }
       });
       opts.broadcast({ type: "db.change", ts: Date.now(), entity: "menuItem", id: item.id });
@@ -400,14 +602,23 @@ export function createApiRouter(opts: { broadcast: (event: RealtimeEvent) => voi
     asyncHandler(async (req, res) => {
       const user = await requireAuth(req, res);
       if (!user) return;
-      
+
+      const canViewAllOrders = user.roles.includes("CASHIER") || user.roles.includes("ADMIN");
+      const canViewOwnOrders = user.roles.includes("WAITER");
+      if (!canViewAllOrders && !canViewOwnOrders) {
+        res.status(403).json({ error: "Forbidden" });
+        return;
+      }
+
       // Support single status or comma-separated list of statuses
       const statusParam = req.query.status;
-      let statusWhere: { status?: { in: string[] } | string } = {};
+      let statusWhere: Prisma.OrderWhereInput = {};
       if (typeof statusParam === "string" && statusParam.length > 0) {
-        const statuses = statusParam.split(",").map(s => s.trim());
-        const validStatuses = statuses.filter(s => ["OPEN", "DONE", "CANCELED"].includes(s));
-        if (validStatuses.length === 1) {
+        const validStatuses = statusParam
+          .split(",")
+          .map((s) => s.trim())
+          .filter(isOrderStatus);
+        if (validStatuses.length === 1 && validStatuses[0]) {
           statusWhere = { status: validStatuses[0] };
         } else if (validStatuses.length > 1) {
           statusWhere = { status: { in: validStatuses } };
@@ -415,7 +626,7 @@ export function createApiRouter(opts: { broadcast: (event: RealtimeEvent) => voi
       }
 
       const mine = req.query.mine === "1";
-      const mineWhere = mine ? { createdById: user.id } : {};
+      const mineWhere: Prisma.OrderWhereInput = !canViewAllOrders || mine ? { createdById: user.id } : {};
 
       const orders = await prisma.order.findMany({
         where: { ...statusWhere, ...mineWhere },
@@ -428,7 +639,9 @@ export function createApiRouter(opts: { broadcast: (event: RealtimeEvent) => voi
           }
         }
       });
-      res.json(orders);
+
+      const showPrices = canViewPrices(user.roles);
+      res.json(showPrices ? orders : orders.map((order) => stripOrderPrices(order)));
     })
   );
 
@@ -454,7 +667,7 @@ export function createApiRouter(opts: { broadcast: (event: RealtimeEvent) => voi
       if (!body.success) return sendBadRequest(res, "Invalid order payload");
 
       const table = await prisma.table.findUnique({ where: { id: body.data.tableId } });
-      if (!table) return sendBadRequest(res, "Unknown tableId");
+      if (!table || !table.active) return sendBadRequest(res, "Unknown or inactive tableId");
 
       const menuItemIds = [...new Set(body.data.lines.map((l) => l.menuItemId))];
       const menuItems = await prisma.menuItem.findMany({
@@ -480,7 +693,8 @@ export function createApiRouter(opts: { broadcast: (event: RealtimeEvent) => voi
               return {
                 menuItemId: item.id,
                 qty: l.qty,
-                note: l.note,
+                unitPriceCents: item.priceCents,
+                ...(l.note !== undefined ? { note: l.note } : {}),
                 stationId: item.stationId
               };
             })
@@ -493,7 +707,7 @@ export function createApiRouter(opts: { broadcast: (event: RealtimeEvent) => voi
       });
 
       opts.broadcast({ type: "db.change", ts: Date.now(), entity: "order", id: order.id });
-      res.status(201).json(order);
+      res.status(201).json(canViewPrices(user.roles) ? order : stripOrderPrices(order));
     })
   );
 
@@ -509,11 +723,29 @@ export function createApiRouter(opts: { broadcast: (event: RealtimeEvent) => voi
       const existing = await prisma.order.findUnique({ where: { id } });
       if (!existing) return sendNotFound(res, "Order not found");
 
-      const order = await prisma.order.update({
-        where: { id },
-        data: { status: "CANCELED", canceledReason: body.data.reason ?? "canceled" }
+      if (!user.roles.includes("ADMIN") && existing.createdById !== user.id) {
+        res.status(403).json({ error: "Forbidden" });
+        return;
+      }
+
+      if (existing.status === "CANCELED") {
+        return sendBadRequest(res, "Order is already canceled");
+      }
+      if (existing.status === "DONE") {
+        return sendBadRequest(res, "Cannot cancel a completed order");
+      }
+      if (existing.paymentStatus === "PAID") {
+        return sendBadRequest(res, "Cannot cancel a paid order");
+      }
+
+      const order = await prisma.$transaction(async (tx) => {
+        const updated = await tx.order.update({
+          where: { id },
+          data: { status: "CANCELED", canceledReason: body.data.reason ?? "canceled" }
+        });
+        await tx.orderLine.updateMany({ where: { orderId: id }, data: { status: "CANCELED" } });
+        return updated;
       });
-      await prisma.orderLine.updateMany({ where: { orderId: id }, data: { status: "CANCELED" } });
 
       opts.broadcast({ type: "db.change", ts: Date.now(), entity: "order", id: order.id });
       res.json(order);
@@ -570,38 +802,81 @@ export function createApiRouter(opts: { broadcast: (event: RealtimeEvent) => voi
 
       const lineWithStation = await prisma.orderLine.findUnique({
         where: { id },
-        include: { station: true }
+        include: { station: true, order: true }
       });
       if (!lineWithStation) return sendNotFound(res, "Order line not found");
-      
-      // Check station access based on user roles
+
+      // Check station access based on user roles (OTHER requires ADMIN)
       const hasKitchenRole = user.roles.includes("KITCHEN");
       const hasBarRole = user.roles.includes("BAR");
       const hasAdminRole = user.roles.includes("ADMIN");
-      
+
       if (!hasAdminRole) {
-        if (lineWithStation.station.type === "KITCHEN" && !hasKitchenRole) {
-          return res.status(403).json({ error: "Forbidden" });
-        }
-        if (lineWithStation.station.type === "BAR" && !hasBarRole) {
-          return res.status(403).json({ error: "Forbidden" });
+        const allowed =
+          (lineWithStation.station.type === "KITCHEN" && hasKitchenRole) ||
+          (lineWithStation.station.type === "BAR" && hasBarRole);
+        if (!allowed) {
+          res.status(403).json({ error: "Forbidden" });
+          return;
         }
       }
 
-      const line = await prisma.orderLine.update({
-        where: { id },
-        data: { status: body.data.status },
-        include: { order: { include: { lines: true } } }
+      if (lineWithStation.order.status === "CANCELED") {
+        return sendBadRequest(res, "Cannot update lines of a canceled order");
+      }
+
+      const line = await prisma.$transaction(async (tx) => {
+        const updatedLine = await tx.orderLine.update({
+          where: { id },
+          data: { status: body.data.status },
+          include: { order: { include: { lines: true } } }
+        });
+
+        const allLines = updatedLine.order.lines;
+        const allCanceled = allLines.length > 0 && allLines.every((l) => l.status === "CANCELED");
+        const allNonCanceledDone =
+          allLines.length > 0 &&
+          allLines.some((l) => l.status !== "CANCELED") &&
+          allLines.every((l) => l.status === "DONE" || l.status === "CANCELED");
+
+        let nextOrderStatus: OrderStatus = updatedLine.order.status;
+        if (allCanceled) {
+          nextOrderStatus = "CANCELED";
+        } else if (allNonCanceledDone) {
+          nextOrderStatus = "DONE";
+        } else if (
+          updatedLine.order.status === "DONE" &&
+          (body.data.status === "OPEN" || body.data.status === "IN_PROGRESS")
+        ) {
+          nextOrderStatus = "OPEN";
+        }
+
+        if (nextOrderStatus !== updatedLine.order.status) {
+          const updatedOrder = await tx.order.update({
+            where: { id: updatedLine.orderId },
+            data: { status: nextOrderStatus }
+          });
+          updatedLine.order.status = updatedOrder.status;
+        }
+
+        return updatedLine;
       });
 
-      // Auto-close order when all lines are DONE (ignore canceled lines).
-      const allDone = line.order.lines.every((l) => l.status === "DONE" || l.status === "CANCELED");
-      if (allDone && line.order.status === "OPEN") {
-        await prisma.order.update({ where: { id: line.orderId }, data: { status: "DONE" } });
+      opts.broadcast({ type: "db.change", ts: Date.now(), entity: "orderLine", id: line.id });
+
+      if (canViewPrices(user.roles)) {
+        res.json(line);
+        return;
       }
 
-      opts.broadcast({ type: "db.change", ts: Date.now(), entity: "orderLine", id: line.id });
-      res.json(line);
+      const { unitPriceCents: _unitPriceCents, order, ...restLine } = line;
+      res.json({
+        ...restLine,
+        order: {
+          ...order,
+          lines: order.lines.map(({ unitPriceCents: _linePrice, ...l }) => l)
+        }
+      });
     })
   );
 
@@ -615,11 +890,14 @@ export function createApiRouter(opts: { broadcast: (event: RealtimeEvent) => voi
       const stationType = parsed.data.stationType;
       const user = await requireRole(req, res, stationType === "KITCHEN" ? ["KITCHEN", "ADMIN"] : ["BAR", "ADMIN"]);
       if (!user) return;
+
+      const isAdmin = user.roles.includes("ADMIN");
+
       const orders = await prisma.order.findMany({
         where: { status: "OPEN" },
         orderBy: { createdAt: "asc" },
         include: {
-          table: true,
+          table: isAdmin,
           lines: {
             where: {
               station: { type: stationType },
@@ -631,7 +909,15 @@ export function createApiRouter(opts: { broadcast: (event: RealtimeEvent) => voi
         }
       });
 
-      res.json(orders.filter((o) => o.lines.length > 0));
+      const nonEmpty = orders.filter((o) => o.lines.length > 0);
+      if (isAdmin) {
+        res.json(nonEmpty);
+        return;
+      }
+
+      res.json(
+        nonEmpty.map(({ table: _table, ...order }) => stripOrderPrices(order))
+      );
     })
   );
 
