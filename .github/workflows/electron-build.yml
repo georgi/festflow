@@ -68,6 +68,90 @@ jobs:
         run: pnpm -C apps/electron build:${{ matrix.platform }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+
+      - name: Smoke test packaged macOS app
+        if: matrix.platform == 'mac'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -x "apps/electron/out/mac-arm64/FestFlow.app/Contents/MacOS/FestFlow" ]; then
+            APP_PATH="apps/electron/out/mac-arm64/FestFlow.app/Contents/MacOS/FestFlow"
+          elif [ -x "apps/electron/out/mac/FestFlow.app/Contents/MacOS/FestFlow" ]; then
+            APP_PATH="apps/electron/out/mac/FestFlow.app/Contents/MacOS/FestFlow"
+          else
+            echo "Packaged macOS FestFlow.app not found in apps/electron/out/"
+            ls -la apps/electron/out/
+            exit 1
+          fi
+          ELECTRON_APP_PATH="$APP_PATH" pnpm test:electron:smoke
+
+      - name: Smoke test packaged Windows app (unpacked)
+        if: matrix.platform == 'win'
+        shell: pwsh
+        env:
+          ELECTRON_APP_PATH: apps/electron/out/win-unpacked/FestFlow.exe
+        run: pnpm test:electron:smoke
+
+      - name: E2E test packaged Windows app (unpacked)
+        if: matrix.platform == 'win'
+        shell: pwsh
+        env:
+          ELECTRON_APP_PATH: apps/electron/out/win-unpacked/FestFlow.exe
+        run: pnpm test:electron:e2e
+
+      - name: Verify Windows NSIS installer (silent install + smoke test)
+        if: matrix.platform == 'win'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $installer = Get-ChildItem -Path "apps/electron/out" -Filter "FestFlow Setup *.exe" | Select-Object -First 1
+          if (-not $installer) {
+            throw "NSIS installer (FestFlow Setup *.exe) not found in apps/electron/out"
+          }
+
+          $baseTemp = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [System.IO.Path]::GetTempPath() }
+          $installDir = Join-Path $baseTemp "festflow-nsis-test"
+          if (Test-Path $installDir) {
+            Remove-Item -Recurse -Force $installDir
+          }
+
+          Write-Host "Silently installing $($installer.FullName) to $installDir ..."
+          $installProc = Start-Process -FilePath $installer.FullName -ArgumentList "/S /D=$installDir" -Wait -PassThru
+          if ($installProc.ExitCode -ne 0) {
+            throw "NSIS silent install failed with exit code $($installProc.ExitCode)"
+          }
+
+          $installedExe = Join-Path $installDir "FestFlow.exe"
+          if (-not (Test-Path $installedExe)) {
+            throw "Expected installed executable not found at $installedExe"
+          }
+
+          try {
+            $env:ELECTRON_APP_PATH = $installedExe
+            pnpm test:electron:smoke
+            if ($LASTEXITCODE -ne 0) {
+              throw "Smoke test against installed FestFlow.exe failed with exit code $LASTEXITCODE"
+            }
+          } finally {
+            $uninstaller = Get-ChildItem -Path $installDir -Filter "Uninstall*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($uninstaller) {
+              Write-Host "Silently uninstalling via $($uninstaller.FullName) ..."
+              Start-Process -FilePath $uninstaller.FullName -ArgumentList "/S _?=$installDir" -Wait -ErrorAction SilentlyContinue | Out-Null
+            }
+            if (Test-Path $installDir) {
+              Remove-Item -Recurse -Force $installDir -ErrorAction SilentlyContinue
+            }
+          }
+
+      - name: Upload E2E failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: festflow-e2e-artifacts-${{ matrix.platform }}
+          path: apps/electron/e2e-artifacts/**
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4

@@ -13,6 +13,11 @@
     "electron:start": "pnpm -C apps/electron start",
     "electron:build": "pnpm build && pnpm prepare-server-bundle && pnpm -C apps/electron build",
     "electron:build:mac": "pnpm build && pnpm prepare-server-bundle && pnpm -C apps/electron build:mac",
-    "electron:build:win": "pnpm build && pnpm prepare-server-bundle && pnpm -C apps/electron build:win"
+    "electron:build:win": "pnpm build && pnpm prepare-server-bundle && pnpm -C apps/electron build:win",
+    "test:electron:smoke": "node apps/electron/e2e/smoke.test.mjs",
+    "test:electron:e2e": "node apps/electron/e2e/e2e.test.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.52.0"
   }
 }
