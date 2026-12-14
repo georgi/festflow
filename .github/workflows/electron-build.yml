@@ -68,7 +68,6 @@ jobs:
       - name: Build Electron app
         run: pnpm -C apps/electron build:${{ matrix.platform }}
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
 
       - name: Smoke test packaged macOS app
@@ -166,9 +165,9 @@ jobs:
           path: |
             apps/electron/out/*.dmg
             apps/electron/out/*.dmg.blockmap
-            apps/electron/out/*.exe
-            apps/electron/out/*.exe.blockmap
-            apps/electron/out/*.yml
+            apps/electron/out/FestFlow*.exe
+            apps/electron/out/FestFlow*.exe.blockmap
+            apps/electron/out/latest*.yml
           if-no-files-found: error
           retention-days: 30
 
@@ -190,16 +189,20 @@ jobs:
 
     steps:
       - name: Download Mac artifacts
-        uses: actions/download-artifact@v4.1.3
+        uses: actions/download-artifact@v4
         with:
           name: festflow-mac
           path: artifacts/mac
 
       - name: Download Windows artifacts
-        uses: actions/download-artifact@v4.1.3
+        uses: actions/download-artifact@v4
         with:
           name: festflow-win
           path: artifacts/win
+
+      - name: List release artifacts
+        run: |
+          ls -lh artifacts/mac artifacts/win
 
       - name: Check if prerelease
         id: prerelease
@@ -214,9 +217,11 @@ jobs:
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
+          name: FestFlow ${{ github.ref_name }}
           files: |
             artifacts/mac/*
             artifacts/win/*
+          fail_on_unmatched_files: true
           draft: false
           prerelease: ${{ steps.prerelease.outputs.is_prerelease }}
           generate_release_notes: true
