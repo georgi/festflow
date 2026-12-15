@@ -69,3 +69,19 @@ export type LoginUser = {
   name: string;
   roles: Role[];
 };
+
+export type NetworkAddress = {
+  address: string;
+  interfaceName: string;
+  url: string;
+  loginUrl: string;
+  isPreferred: boolean;
+};
+
+export type NetworkInfo = {
+  port: number;
+  hostname: string;
+  primaryUrl: string | null;
+  primaryLoginUrl: string | null;
+  urls: NetworkAddress[];
+};

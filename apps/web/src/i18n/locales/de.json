@@ -1,7 +1,9 @@
 {
   "app": {
     "title": "FestFlow",
-    "chooseRole": "Wählen Sie eine Rolle:"
+    "tagline": "Lokale Bestellabwicklung für das ganze Team.",
+    "chooseRole": "Wählen Sie eine Rolle:",
+    "chooseRoleHint": "Öffnen Sie eine Station auf diesem Gerät."
   },
   "roles": {
     "waiter": "Kellner",
@@ -197,5 +199,31 @@
     "switch": "Wechseln",
     "cancel": "Abbrechen",
     "minutesShort": "{{count}}m"
+  },
+  "connect": {
+    "button": "Verbinden",
+    "cardTitle": "Mitarbeiter-Handys verbinden",
+    "cardSubtitle": "Handys im selben WLAN können direkt zum Login scannen.",
+    "dialogTitle": "Mitarbeiter-Handys verbinden",
+    "dialogSubtitle": "Zeigen Sie diesen QR-Code dem Team oder drucken Sie ihn für die Theke aus.",
+    "printSubtitle": "Mitarbeiter-WLAN-Login",
+    "qrAlt": "QR-Code zum Öffnen von {{url}}",
+    "copyUrl": "URL kopieren",
+    "copied": "Kopiert",
+    "enlargePrint": "Vergrößern / Drucken",
+    "printSheet": "QR-Blatt drucken",
+    "refresh": "Netzwerk aktualisieren",
+    "networkLabel": "Netzwerkadresse",
+    "interfaceWifi": "WLAN",
+    "interfaceEthernet": "LAN",
+    "step1": "Mit demselben WLAN verbinden",
+    "step2": "Mit der Handykamera scannen",
+    "step3": "Namen antippen & PIN eingeben",
+    "offlineTitle": "Kein lokales WLAN gefunden",
+    "offlineDescription": "Verbinden Sie diesen Computer mit dem Event-WLAN und aktualisieren Sie, um den QR-Code zu erzeugen.",
+    "offlineLocalNote": "Dieser Computer kann FestFlow weiterhin lokal unter {{url}} nutzen.",
+    "loadError": "Lokale Netzwerkadressen konnten nicht gelesen werden.",
+    "retry": "Erneut versuchen",
+    "close": "Schließen"
   }
 }

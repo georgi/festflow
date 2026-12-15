@@ -37,3 +37,58 @@
     font-feature-settings: "rlig" 1, "calt" 1;
   }
 }
+
+@media print {
+  body[data-qr-print-open="true"] {
+    background: #ffffff !important;
+    margin: 0 !important;
+  }
+
+  body[data-qr-print-open="true"] #root {
+    display: none !important;
+  }
+
+  body[data-qr-print-open="true"] [data-state="open"].fixed.inset-0 {
+    display: none !important;
+  }
+
+  body[data-qr-print-open="true"] .qr-print-dialog {
+    position: static !important;
+    inset: auto !important;
+    left: auto !important;
+    top: auto !important;
+    transform: none !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    max-height: none !important;
+    overflow: visible !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+    animation: none !important;
+  }
+
+  body[data-qr-print-open="true"] .qr-print-dialog > button[type="button"],
+  body[data-qr-print-open="true"] .qr-no-print {
+    display: none !important;
+  }
+
+  body[data-qr-print-open="true"] .qr-print-only {
+    display: block !important;
+  }
+
+  body[data-qr-print-open="true"] .qr-print-sheet {
+    max-width: 520px;
+    margin: 1.5rem auto;
+    padding: 2rem;
+    border: 2px solid #0f172a;
+    border-radius: 16px;
+    background: #ffffff !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+}

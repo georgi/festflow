@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { AlertCircle, ArrowLeft, User } from "lucide-react";
+import { ConnectDevicesButton } from "@/components/ConnectDevices";
 import { LanguageSwitcher } from "@/components/LanguageSwitcher";
 import { parseApiError } from "@/api/client";
 import type { LoginUser, Role } from "@/api/types";
@@ -171,9 +172,12 @@ export function LoginPage() {
       <main className="mx-auto flex min-h-[70vh] max-w-2xl items-center p-6">
         <Card className="w-full">
           <CardHeader>
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <CardTitle>{t('app.title')}</CardTitle>
-              <LanguageSwitcher />
+              <div className="flex items-center gap-1">
+                <ConnectDevicesButton variant="icon" />
+                <LanguageSwitcher />
+              </div>
             </div>
             <div className="text-sm text-muted-foreground">{t('login.selectAccount')}</div>
           </CardHeader>

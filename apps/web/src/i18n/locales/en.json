@@ -1,7 +1,9 @@
 {
   "app": {
     "title": "FestFlow",
-    "chooseRole": "Choose a role:"
+    "tagline": "Local event ordering for your whole crew.",
+    "chooseRole": "Choose a role:",
+    "chooseRoleHint": "Open a station on this device."
   },
   "roles": {
     "waiter": "Waiter",
@@ -197,5 +199,31 @@
     "switch": "Switch",
     "cancel": "Cancel",
     "minutesShort": "{{count}}m"
+  },
+  "connect": {
+    "button": "Connect",
+    "cardTitle": "Connect staff phones",
+    "cardSubtitle": "Phones on the same Wi-Fi can scan to log in.",
+    "dialogTitle": "Connect staff phones",
+    "dialogSubtitle": "Show this QR code to staff or print it for behind the bar.",
+    "printSubtitle": "Staff Wi-Fi Login",
+    "qrAlt": "QR code to open {{url}}",
+    "copyUrl": "Copy URL",
+    "copied": "Copied",
+    "enlargePrint": "Enlarge / Print QR",
+    "printSheet": "Print QR Sheet",
+    "refresh": "Refresh network",
+    "networkLabel": "Network address",
+    "interfaceWifi": "Wi-Fi",
+    "interfaceEthernet": "Ethernet",
+    "step1": "Join the same Wi-Fi",
+    "step2": "Scan with phone camera",
+    "step3": "Tap your name & enter PIN",
+    "offlineTitle": "No local Wi-Fi network found",
+    "offlineDescription": "Connect this computer to your event Wi-Fi, then refresh to generate a scannable QR code.",
+    "offlineLocalNote": "This computer can still use FestFlow locally at {{url}}.",
+    "loadError": "Could not read local network addresses.",
+    "retry": "Try again",
+    "close": "Close"
   }
 }
