@@ -51,10 +51,14 @@ function resolveElectronVersion(context) {
   return electronPkg.version;
 }
 
+function resolveMacAppPath(context) {
+  const productFilename = context.packager?.appInfo?.productFilename || "FestFlow";
+  return path.join(context.appOutDir, `${productFilename}.app`);
+}
+
 function resolveResourcesDir(context) {
   if (context.electronPlatformName === "darwin") {
-    const productFilename = context.packager?.appInfo?.productFilename || "FestFlow";
-    return path.join(context.appOutDir, `${productFilename}.app`, "Contents", "Resources");
+    return path.join(resolveMacAppPath(context), "Contents", "Resources");
   }
   return path.join(context.appOutDir, "resources");
 }
@@ -260,4 +264,22 @@ module.exports = async function afterPack(context) {
   const addonPath = path.join(betterSqliteDir, "build", "Release", "better_sqlite3.node");
   const summary = verifyBinaryFormatAndArch(addonPath, platform, arch);
   console.log(`[afterPack] Verified ${addonPath}: ${summary}`);
+
+  const isUnsignedMacBuild =
+    platform === "darwin" &&
+    !process.env.CSC_LINK &&
+    process.env.CSC_IDENTITY_AUTO_DISCOVERY === "false";
+
+  if (isUnsignedMacBuild && process.platform === "darwin") {
+    const appPath = resolveMacAppPath(context);
+    console.log(`[afterPack] Ad-hoc signing macOS bundle: ${appPath}`);
+    execFileSync("codesign", ["--force", "--deep", "--sign", "-", appPath], {
+      stdio: "inherit",
+    });
+    console.log(`[afterPack] Verifying macOS bundle signature: ${appPath}`);
+    execFileSync("codesign", ["--verify", "--deep", "--strict", appPath], {
+      stdio: "inherit",
+    });
+    console.log(`[afterPack] Verified ad-hoc signature for ${appPath}`);
+  }
 };
