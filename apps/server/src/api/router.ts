@@ -3,6 +3,7 @@ import type { OrderStatus, Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "../db";
 import { asyncHandler, sendBadRequest, sendNotFound } from "../lib/http";
+import { getNetworkInfo } from "../lib/network";
 import type { RealtimeEvent } from "../realtime";
 import { requireAuth, requireRole } from "../auth/middleware";
 import type { AuthUser } from "../auth/middleware";
@@ -97,12 +98,42 @@ class LoginRateLimiter {
   }
 }
 
-export function createApiRouter(opts: { broadcast: (event: RealtimeEvent) => void }) {
+export type CreateApiRouterOptions = {
+  broadcast: (event: RealtimeEvent) => void;
+  getPort?: () => number | undefined;
+};
+
+export function createApiRouter(opts: CreateApiRouterOptions) {
   const router = express.Router();
   const loginRateLimiter = new LoginRateLimiter();
 
   router.get("/health", (_req, res) => {
     res.json({ ok: true });
+  });
+
+  // Public endpoint: LAN network discovery for offline QR code onboarding
+  router.get("/network-info", (req, res) => {
+    const portFromOption = opts.getPort?.();
+    const portFromSocket = req.socket?.localPort;
+    const envPort = Number(process.env.PORT ?? "3000");
+    const fallbackPort =
+      Number.isInteger(envPort) && envPort > 0 && envPort <= 65535 ? envPort : 3000;
+
+    const port =
+      typeof portFromOption === "number" &&
+      Number.isInteger(portFromOption) &&
+      portFromOption > 0 &&
+      portFromOption <= 65535
+        ? portFromOption
+        : typeof portFromSocket === "number" &&
+            Number.isInteger(portFromSocket) &&
+            portFromSocket > 0 &&
+            portFromSocket <= 65535
+          ? portFromSocket
+          : fallbackPort;
+
+    res.setHeader("Cache-Control", "no-store");
+    res.json(getNetworkInfo(port));
   });
 
   router.get(

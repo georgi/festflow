@@ -877,3 +877,57 @@ describe("Migration backfill & production SPA fallback", () => {
     }
   });
 });
+
+describe("Public network discovery endpoint", () => {
+  it("returns bound ephemeral port and valid NetworkInfo shape without authentication", async () => {
+    const addr = testServer.server.address();
+    assert.ok(addr && typeof addr === "object");
+
+    const { res, status, json } = await apiRequest("/api/network-info");
+    assert.equal(status, 200);
+    assert.equal(res.headers.get("cache-control"), "no-store");
+
+    const info = json as {
+      port: number;
+      hostname: string;
+      primaryUrl: string | null;
+      primaryLoginUrl: string | null;
+      urls: Array<{
+        address: string;
+        interfaceName: string;
+        url: string;
+        loginUrl: string;
+        isPreferred: boolean;
+      }>;
+    };
+
+    assert.equal(info.port, addr.port);
+    assert.equal(info.hostname, os.hostname());
+    assert.ok(Array.isArray(info.urls));
+
+    if (info.urls.length === 0) {
+      assert.equal(info.primaryUrl, null);
+      assert.equal(info.primaryLoginUrl, null);
+    } else {
+      const first = info.urls[0]!;
+      assert.equal(first.isPreferred, true);
+      assert.equal(info.primaryUrl, first.url);
+      assert.equal(info.primaryLoginUrl, first.loginUrl);
+
+      const expectedSuffix = addr.port === 80 ? "" : `:${addr.port}`;
+      const seen = new Set<string>();
+      for (const [index, entry] of info.urls.entries()) {
+        assert.equal(typeof entry.address, "string");
+        assert.equal(typeof entry.interfaceName, "string");
+        assert.equal(entry.address.startsWith("127."), false);
+        assert.equal(entry.address.startsWith("169.254."), false);
+        assert.notEqual(entry.address, "0.0.0.0");
+        assert.equal(seen.has(entry.address), false, `Duplicate address ${entry.address}`);
+        seen.add(entry.address);
+        assert.equal(entry.url, `http://${entry.address}${expectedSuffix}`);
+        assert.equal(entry.loginUrl, `${entry.url}/login`);
+        assert.equal(entry.isPreferred, index === 0);
+      }
+    }
+  });
+});

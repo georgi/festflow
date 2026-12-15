@@ -13,6 +13,7 @@ import type { RealtimeEvent } from "./realtime";
 export type CreateAppOptions = {
   broadcast?: (event: RealtimeEvent) => void;
   webDistDir?: string;
+  getPort?: () => number | undefined;
 };
 
 export function createApp(options?: CreateAppOptions) {
@@ -20,7 +21,13 @@ export function createApp(options?: CreateAppOptions) {
   app.disable("x-powered-by");
   app.use(express.json({ limit: "1mb" }));
 
-  app.use("/api", createApiRouter({ broadcast: options?.broadcast ?? (() => {}) }));
+  app.use(
+    "/api",
+    createApiRouter({
+      broadcast: options?.broadcast ?? (() => {}),
+      ...(options?.getPort ? { getPort: options.getPort } : {})
+    })
+  );
 
   if (options?.webDistDir) {
     const distDir = options.webDistDir;
@@ -56,7 +63,15 @@ export async function createServer(options?: CreateServerOptions) {
       : undefined
   );
 
-  app.use("/api", createApiRouter({ broadcast: realtime.broadcast }));
+  const getPort = () => {
+    const addr = server.address();
+    if (addr && typeof addr === "object" && typeof addr.port === "number" && addr.port > 0) {
+      return addr.port;
+    }
+    return undefined;
+  };
+
+  app.use("/api", createApiRouter({ broadcast: realtime.broadcast, getPort }));
 
   const mode = options?.mode ?? "api";
   const serverDir = path.dirname(fileURLToPath(import.meta.url));
